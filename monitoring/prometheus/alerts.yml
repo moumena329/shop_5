@@ -1,0 +1,42 @@
+groups:
+  - name: shop-observability-alerts
+    rules:
+      - alert: QueueBacklogHigh
+        expr: max(rabbitmq_queue_messages_ready{queue="orders.email"}) > 10
+        for: 10s
+        labels:
+          severity: warning
+          component: rabbitmq
+        annotations:
+          summary: "امتلاء طابور البريد (orders.email)"
+          description: "عدد الرسائل المنتظرة في طابور orders.email تجاوز 10 رسائل (القيمة الحالية: {{ $value }})."
+
+      - alert: HighErrorRate
+        expr: (sum(rate(http_requests_total{status=~"5.."}[1m])) > 0.05) or (sum(rate(warehouse_grpc_errors_total[1m])) > 0.05)
+        for: 10s
+        labels:
+          severity: critical
+          component: api
+        annotations:
+          summary: "ارتفاع معدل الأخطاء في النظام"
+          description: "تم رصد ارتفاع في أخطاء 5xx أو أخطاء خدمة المستودع ({{ $value | printf \"%.2f\" }} خطأ/ث)."
+
+      - alert: ServiceDown
+        expr: up{job=~"laravel-app|warehouse|email-worker|rabbitmq"} == 0
+        for: 10s
+        labels:
+          severity: critical
+          component: infrastructure
+        annotations:
+          summary: "توقف إحدى خدمات النظام"
+          description: "الخدمة {{ $labels.job }} ({{ $labels.instance }}) متوقفة ولا تستجيب."
+
+      - alert: EmailDlqMessagesDetected
+        expr: max(rabbitmq_queue_messages{queue="orders.email.dlq"}) > 0
+        for: 10s
+        labels:
+          severity: warning
+          component: email-worker
+        annotations:
+          summary: "وجود رسائل فاشلة في طابور DLQ"
+          description: "توجد {{ $value }} رسالة فاشلة في طابور orders.email.dlq."

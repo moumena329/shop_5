@@ -1,0 +1,282 @@
+openapi: 3.0.3
+info:
+  title: Distributed E-Commerce API
+  version: "1.0"
+  description: |
+    واجهة المتجر. الإصدار في المسار (`/api/v1`). المصادقة بـ JWT (Bearer).
+    كل الأخطاء بصيغة موحدة: `{"error": {"code", "message", "details?"}}`.
+servers:
+  - url: http://localhost:8000/api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Auth
+  - name: Products
+  - name: Orders
+  - name: Notifications
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      security: []
+      summary: تسجيل زبون جديد
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: {type: string, example: Sara}
+                email: {type: string, format: email, example: sara@example.com}
+                password: {type: string, minLength: 8, example: Password123}
+      responses:
+        "201": {description: تم التسجيل (يُرجع الرمز), content: {application/json: {schema: {$ref: "#/components/schemas/TokenResponse"}}}}
+        "422": {$ref: "#/components/responses/Validation"}
+        "429": {$ref: "#/components/responses/TooMany"}
+  /auth/login:
+    post:
+      tags: [Auth]
+      security: []
+      summary: تسجيل الدخول (محدد بـ 5 محاولات/دقيقة لكل بريد+IP)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, example: customer1@example.com}
+                password: {type: string, example: Customer@123}
+      responses:
+        "200": {description: نجاح, content: {application/json: {schema: {$ref: "#/components/schemas/TokenResponse"}}}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "422": {$ref: "#/components/responses/Validation"}
+        "429": {$ref: "#/components/responses/TooMany"}
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: بيانات المستخدم الحالي
+      responses:
+        "200": {description: OK}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: تجديد الرمز
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/TokenResponse"}}}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: تسجيل الخروج (إبطال الرمز)
+      responses:
+        "204": {description: تم}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+  /products:
+    get:
+      tags: [Products]
+      security: []
+      summary: عرض المنتجات (تصفية حسب التصنيف + تقسيم صفحات)
+      parameters:
+        - {name: category, in: query, schema: {type: string}, example: electronics}
+        - {name: page, in: query, schema: {type: integer, minimum: 1}}
+        - {name: per_page, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 15}}
+      responses:
+        "200": {description: قائمة منتجات مع meta/links}
+        "422": {$ref: "#/components/responses/Validation"}
+    post:
+      tags: [Products]
+      summary: إضافة منتج مع صورته (مسؤول فقط)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [name, price, category]
+              properties:
+                name: {type: string}
+                description: {type: string}
+                price: {type: number, example: 12.5}
+                category: {type: string}
+                initial_stock: {type: integer, minimum: 0, default: 0}
+                image: {type: string, format: binary, description: "jpg/png/webp حتى 2MB"}
+      responses:
+        "201": {description: تم الإنشاء, headers: {Location: {schema: {type: string}}}}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/Validation"}
+        "503": {$ref: "#/components/responses/WarehouseDown"}
+  /products/{id}:
+    get:
+      tags: [Products]
+      security: []
+      summary: تفاصيل منتج + الكمية من المستودع (gRPC). يدعم ETag/If-None-Match (304) وترويسة X-Cache
+      parameters: [{$ref: "#/components/parameters/Id"}]
+      responses:
+        "200": {description: "المنتج؛ إن توقف المستودع تكون stock.status = unavailable"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    patch:
+      tags: [Products]
+      summary: تعديل منتج (مسؤول فقط). يُحذف الكاش فيظهر التعديل فوراً
+      parameters: [{$ref: "#/components/parameters/Id"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                description: {type: string}
+                price: {type: number, example: 12.5}
+                category: {type: string}
+      responses:
+        "200": {description: OK}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Validation"}
+  /products/{id}/stock:
+    put:
+      tags: [Products]
+      summary: ضبط كمية منتج (مسؤول فقط)
+      parameters: [{$ref: "#/components/parameters/Id"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [quantity], properties: {quantity: {type: integer, minimum: 0}}}
+      responses:
+        "200": {description: OK}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/WarehouseDown"}
+  /orders:
+    get:
+      tags: [Orders]
+      summary: الزبون يرى طلباته فقط، والمسؤول يرى الكل
+      parameters:
+        - {name: status, in: query, schema: {$ref: "#/components/schemas/OrderStatus"}}
+        - {name: page, in: query, schema: {type: integer}}
+        - {name: per_page, in: query, schema: {type: integer, maximum: 50}}
+      responses:
+        "200": {description: OK}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+    post:
+      tags: [Orders]
+      summary: إنشاء طلب (يحجز الكميات من المستودع بطلب gRPC واحد)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [product_id, quantity]
+                    properties:
+                      product_id: {type: integer, example: 1}
+                      quantity: {type: integer, minimum: 1, example: 1}
+      responses:
+        "201": {description: تم إنشاء الطلب}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "409": {description: "INSUFFICIENT_STOCK: الكمية غير كافية", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {$ref: "#/components/responses/Validation"}
+        "503": {$ref: "#/components/responses/WarehouseDown"}
+        "504": {description: "WAREHOUSE_TIMEOUT: تجاوز المهلة", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /orders/{id}:
+    get:
+      tags: [Orders]
+      summary: عرض طلب (صاحبه أو المسؤول فقط)
+      parameters: [{$ref: "#/components/parameters/Id"}]
+      responses:
+        "200": {description: OK}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /orders/{id}/status:
+    patch:
+      tags: [Orders]
+      summary: تغيير حالة الطلب (مسؤول فقط؛ الإلغاء يُرجع المخزون)
+      parameters: [{$ref: "#/components/parameters/Id"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [status], properties: {status: {$ref: "#/components/schemas/OrderStatus"}}}
+      responses:
+        "200": {description: OK}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {description: "VALIDATION_ERROR أو INVALID_STATUS_TRANSITION", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "503": {$ref: "#/components/responses/WarehouseDown"}
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: إشعارات المستخدم الحالي
+      responses:
+        "200": {description: OK}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+  /broadcasting/auth:
+    post:
+      tags: [Notifications]
+      summary: التحقق من الهوية والصلاحية قبل الاشتراك في قنوات WebSocket الخاصة (private-orders.{id} و private-admin.orders)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [socket_id, channel_name]
+              properties:
+                socket_id: {type: string, example: "123456.789012"}
+                channel_name: {type: string, example: "private-orders.1"}
+      responses:
+        "200": {description: توقيع الاشتراك في القناة الخاصة لخادم Reverb}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/Validation"}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    Id: {name: id, in: path, required: true, schema: {type: integer}}
+  schemas:
+    OrderStatus: {type: string, enum: [pending, confirmed, shipped, delivered, cancelled]}
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: string, example: VALIDATION_ERROR}
+            message: {type: string}
+            details: {type: object}
+    TokenResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            access_token: {type: string}
+            token_type: {type: string, example: Bearer}
+            expires_in: {type: integer, example: 3600}
+            user: {type: object}
+  responses:
+    Unauthenticated: {description: "UNAUTHENTICATED / INVALID_CREDENTIALS", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    Forbidden: {description: "FORBIDDEN", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    NotFound: {description: "NOT_FOUND", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    Validation: {description: "VALIDATION_ERROR", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    TooMany: {description: "TOO_MANY_REQUESTS (ترويسة Retry-After)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    WarehouseDown: {description: "WAREHOUSE_UNAVAILABLE", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}

@@ -1,0 +1,322 @@
+services:
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "8000:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - app-1
+      - app-2
+      - app-3
+      - reverb
+    networks: [backend]
+
+  app-1: &app-node
+    image: shop-laravel:latest
+    build:
+      context: .
+      dockerfile: laravel-app/Dockerfile
+    environment: &app-env
+      APP_KEY: ${APP_KEY:-base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+      APP_ENV: local
+      APP_DEBUG: "false"
+      APP_URL: http://localhost:8000
+      INSTANCE_NAME: app-1
+      RUN_MIGRATIONS: "true"
+      DB_CONNECTION: pgsql
+      DB_HOST: app-db
+      DB_PORT: "5432"
+      DB_DATABASE: shop
+      DB_USERNAME: shop
+      DB_PASSWORD: shop
+      SESSION_DRIVER: redis
+      CACHE_STORE: redis
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      QUEUE_CONNECTION: sync
+      LOG_CHANNEL: stderr
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef0123456789abcdef}
+      JWT_TTL: "60"
+      WAREHOUSE_ADDR: warehouse:50051
+      WAREHOUSE_TIMEOUT_MS: "2000"
+      DB_READ_HOST: ${DB_READ_HOST:-app-db-replica}
+      PERF_CACHE_ENABLED: ${PERF_CACHE_ENABLED:-true}
+      PERF_EAGER_LOADING: ${PERF_EAGER_LOADING:-true}
+      API_RATE_LIMIT: ${API_RATE_LIMIT:-60}
+      RABBITMQ_ENABLED: ${RABBITMQ_ENABLED:-true}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:-shop}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-shop}
+      BROADCAST_CONNECTION: ${BROADCAST_CONNECTION:-reverb}
+      REVERB_APP_ID: ${REVERB_APP_ID:-shop-app}
+      REVERB_APP_KEY: ${REVERB_APP_KEY:-shop-reverb-key}
+      REVERB_APP_SECRET: ${REVERB_APP_SECRET:-shop-reverb-secret-0123456789abcdef}
+      REVERB_HOST: reverb
+      REVERB_PORT: "8081"
+      REVERB_SCHEME: http
+      REVERB_PUBLIC_URL: ${REVERB_PUBLIC_URL:-}
+    volumes:
+      - app-storage-data:/var/www/html/storage/app/public
+    depends_on:
+      app-db:
+        condition: service_healthy
+      app-db-replica:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      reverb:
+        condition: service_healthy
+      warehouse:
+        condition: service_started
+    networks: [backend]
+
+  app-2:
+    <<: *app-node
+    environment:
+      <<: *app-env
+      INSTANCE_NAME: app-2
+      RUN_MIGRATIONS: "false"
+
+  app-3:
+    <<: *app-node
+    environment:
+      <<: *app-env
+      INSTANCE_NAME: app-3
+      RUN_MIGRATIONS: "false"
+
+  app-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: shop
+    volumes:
+      - app-db-data:/var/lib/postgresql/data
+      - ./db/primary/01-replication.sh:/docker-entrypoint-initdb.d/01-replication.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop -d shop"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  adminer:
+    image: adminer
+    ports:
+      - "8080:8080"
+    networks: [backend]
+    depends_on:
+      - app-db
+
+  warehouse:
+    build:
+      context: .
+      dockerfile: warehouse-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://warehouse:warehouse@warehouse-db:5432/warehouse
+      ARTIFICIAL_DELAY_MS: ${ARTIFICIAL_DELAY_MS:-0}
+    depends_on:
+      warehouse-db:
+        condition: service_healthy
+    networks: [backend, warehouse-private]
+
+  warehouse-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: warehouse
+      POSTGRES_USER: warehouse
+      POSTGRES_PASSWORD: warehouse
+    volumes:
+      - warehouse-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U warehouse -d warehouse"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [warehouse-private]
+
+  app-db-replica:
+    image: postgres:16-alpine
+    user: postgres
+    entrypoint: ["/bin/sh", "/replica-entrypoint.sh"]
+    environment:
+      PGPASSWORD: replicator
+    volumes:
+      - app-db-replica-data:/var/lib/postgresql/data
+      - ./db/replica/entrypoint.sh:/replica-entrypoint.sh:ro
+    depends_on:
+      app-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop -d shop"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+    networks: [backend]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+      - "15692:15692"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-shop}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-shop}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./monitoring/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 25
+    networks: [backend]
+
+  email-worker-1: &email-worker-node
+    build:
+      context: .
+      dockerfile: email-worker/Dockerfile
+    restart: unless-stopped
+    environment: &email-worker-env
+      WORKER_ID: email-worker-1
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:-shop}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-shop}
+      MAX_RETRIES: ${EMAIL_MAX_RETRIES:-3}
+      RETRY_DELAY_MS: ${EMAIL_RETRY_DELAY_MS:-5000}
+      MAIL_HOST: ${MAIL_HOST:-sandbox.smtp.mailtrap.io}
+      MAIL_PORT: ${MAIL_PORT:-2525}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-orders@shop.local}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Shop Orders}
+      SIMULATE_EMAIL_FAIL: ${SIMULATE_EMAIL_FAIL:-false}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [backend]
+
+  email-worker-2:
+    <<: *email-worker-node
+    environment:
+      <<: *email-worker-env
+      WORKER_ID: email-worker-2
+
+  email-worker-3:
+    <<: *email-worker-node
+    environment:
+      <<: *email-worker-env
+      WORKER_ID: email-worker-3
+
+  reverb:
+    image: shop-laravel:latest
+    build:
+      context: .
+      dockerfile: laravel-app/Dockerfile
+    entrypoint: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8081"]
+    ports:
+      - "8081:8081"
+    environment:
+      APP_KEY: ${APP_KEY:-base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+      APP_ENV: local
+      APP_DEBUG: "false"
+      LOG_CHANNEL: stderr
+      BROADCAST_CONNECTION: reverb
+      REVERB_APP_ID: ${REVERB_APP_ID:-shop-app}
+      REVERB_APP_KEY: ${REVERB_APP_KEY:-shop-reverb-key}
+      REVERB_APP_SECRET: ${REVERB_APP_SECRET:-shop-reverb-secret-0123456789abcdef}
+      REVERB_SERVER_HOST: "0.0.0.0"
+      REVERB_SERVER_PORT: "8081"
+      REVERB_HOST: reverb
+      REVERB_PORT: "8081"
+      REVERB_SCHEME: http
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+    healthcheck:
+      test: ["CMD-SHELL", "php -r 'exit(@fsockopen(\"127.0.0.1\", 8081)? 0 : 1);'"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks: [backend]
+
+  k6:
+    image: grafana/k6:latest
+    profiles: ["load"]
+    entrypoint: ["k6"]
+    environment:
+      BASE: http://nginx/api/v1
+    volumes:
+      - ./k6:/scripts:ro
+      - ./perf-results:/results
+    networks: [backend]
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    ports:
+      - "9090:9090"
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=24h"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    networks: [backend]
+
+  grafana:
+    image: grafana/grafana:11.2.2
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/shop-observability.json
+      GF_UNIFIED_ALERTING_ENABLED: "true"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks: [backend]
+
+networks:
+  backend:
+  warehouse-private:
+
+volumes:
+  app-db-replica-data:
+  app-db-data:
+  warehouse-db-data:
+  rabbitmq-data:
+  app-storage-data:
+  prometheus-data:
+  grafana-data:

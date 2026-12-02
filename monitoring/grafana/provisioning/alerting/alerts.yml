@@ -1,0 +1,130 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: shop-observability
+    folder: Shop Observability
+    interval: 10s
+    rules:
+      - uid: shop_queue_backlog_high
+        title: QueueBacklogHigh (امتلاء طابور البريد)
+        condition: B
+        for: 10s
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+        annotations:
+          summary: "امتلاء طابور orders.email"
+          description: "عدد الرسائل المنتظرة في طابور orders.email تجاوز 10 رسائل."
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 120
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: max(rabbitmq_queue_messages_ready{queue="orders.email"})
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 120
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [10]
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+              refId: B
+
+      - uid: shop_high_error_rate
+        title: HighErrorRate (ارتفاع الأخطاء)
+        condition: B
+        for: 10s
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+        annotations:
+          summary: "ارتفاع معدل أخطاء 5xx أو أخطاء المستودع"
+          description: "معدل أخطاء الخادم أو خدمة المستودع تجاوز العتبة المسموحة."
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 120
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: (sum(rate(http_requests_total{status=~"5.."}[1m])) or vector(0)) + (sum(rate(warehouse_grpc_errors_total[1m])) or vector(0))
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 120
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0.05]
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+              refId: B
+
+      - uid: shop_service_down
+        title: ServiceDown (توقف خدمة)
+        condition: B
+        for: 10s
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+        annotations:
+          summary: "توقف إحدى خدمات النظام"
+          description: "إحدى الخدمات المراقبة لا تستجيب لفحص Prometheus."
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 120
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: min by (job, instance) (up{job=~"laravel-app|warehouse|email-worker|rabbitmq"})
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 120
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: lt
+                    params: [1]
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+              refId: B

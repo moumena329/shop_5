@@ -1,0 +1,5 @@
+grpcio==1.66.2
+grpcio-tools==1.66.2
+protobuf>=5.26,<6
+psycopg2-binary==2.9.9
+prometheus-client>=0.20.0,<1.0
